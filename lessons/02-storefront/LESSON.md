@@ -253,6 +253,77 @@ Terraform uses Go's [RE2 syntax](https://github.com/google/re2/wiki/Syntax), so 
 
 </details>
 
+### 🧠 Theory: what you just used
+
+**`for_each`: one block, many instances**
+- Accepts a **map** or a **set of strings**. A list fails with `the "for_each" argument must be a map, or set of strings`. Convert it with `toset(var.list)`. (`fileset` already returns a set.)
+- Inside the block: `each.key` and `each.value`. For a set they are the same; for a map, key = map key and value = map value.
+- Every instance has an **address with its key**: `aws_s3_object.site["css/style.css"]`. That's what `plan` and `state list` show, and what you'd use with `-target` or `terraform state rm`.
+- Elsewhere in the code, `aws_s3_object.site` is a **map of objects** keyed the same way: `aws_s3_object.site["index.html"].etag`.
+
+**`count` vs `for_each`**
+
+| | `count = 3` | `for_each = toset([...])` |
+|---|---|---|
+| Instance address | `aws_s3_object.site[0]`, `[1]`, `[2]` | `aws_s3_object.site["index.html"]`, … |
+| Identity | **position** in a list | **key** (a stable name) |
+| Remove the first item | every later item **shifts down one index**: `[1]` becomes `[0]`, … Terraform sees each index with different arguments and changes or replaces them all, then destroys the last index | only that one key is destroyed, nothing else changes |
+| Use it for | N identical copies (3 identical VMs), or `count = var.enabled ? 1 : 0` to switch a resource on/off | anything with its own identity: files, users, buckets, subnets |
+
+You can't use both on the same block.
+
+So in Experiment 2 you don't just "lose one file". Deleting the file at `[0]` gives you about **6 replacements + 1 destroy**, because `key` on `aws_s3_object` forces replacement. With `for_each` the same change is **1 destroy**. In Experiment 1, adding `space-llama-2.svg` with `for_each` gives **1 to add**, and the existing 7 aren't touched.
+
+**Functions you used.** Terraform has only built-in functions (you can't write your own in HCL). Try them all in `terraform console`.
+
+| Function | Returns | Here |
+|---|---|---|
+| `fileset(dir, pattern)` | set of file paths relative to `dir` (`**` = all subfolders) | which files to upload |
+| `filemd5(path)` | MD5 hash of a file | `etag`, so changed files get re-uploaded |
+| `regex(pattern, string)` | the matched text (fails if nothing matches) | file extension |
+| `lookup(map, key, default)` | `map[key]`, or `default` if the key is missing | MIME type |
+| `jsonencode(value)` | a JSON string from an HCL value | bucket policy |
+
+**Interpolation vs plain strings.** `"${aws_s3_bucket.storefront.arn}/*"` inserts a value into a string. `"aws_s3_bucket.storefront.arn/*"` is just text. `validate` can't tell you the difference, because both are valid strings. If the whole value is a reference, write it without quotes: `bucket = aws_s3_bucket.storefront.id`.
+
+**Outputs**
+- `output` blocks print values after `apply` and store them in state. A value that isn't known yet shows as `(known after apply)` in `plan`.
+- `terraform output` prints all outputs as `name = "value"` (with quotes).
+- `terraform output -raw website_url` prints **only the bare value**, without quotes or a trailing newline, for scripts: `curl "$(terraform output -raw website_url)"`. It only works for strings, numbers and bools.
+- `terraform output -json` prints **JSON** (all outputs, or one by name) with their type and `sensitive` flag. Use it with `jq` for lists and maps.
+- `sensitive = true` hides the value in the CLI. It's still in plain text in state.
+- Outputs of a child module are how a module returns values (lesson 10).
+
+**`depends_on` in practice (Experiment 3).** Without it, Terraform sees no link between the policy and the public access block, so it creates them **in parallel**. If the policy call reaches AWS first, `apply` **fails** with `AccessDenied`. You don't get a silently broken site; you get a failed `apply`, and running it again usually works because the block exists by then. Whether it fails depends on which API call happens to finish first, which is why the result is unpredictable. `depends_on` turns that race into a fixed order.
+
+**S3 split resources.** Since AWS provider v4, bucket features are separate resources (`_website_configuration`, `_policy`, `_public_access_block`, `_versioning`, …), each pointing to the bucket with `bucket = aws_s3_bucket.x.id`. That's a pattern you'll see in many providers: small resources linked by IDs.
+
+### 📝 Exam corner
+
+1. `variable "games" { default = ["pixel-knights", "space-llama"] }` and a resource with `for_each = var.games`. What happens, and how do you fix it?
+2. A resource `aws_s3_object.site` uses `for_each` over a set of file names. Write the address of the instance for `index.html`.
+3. Three VMs are created with `count = length(var.names)` and `var.names = ["a", "b", "c"]`. You remove `"a"`. What does `plan` show?
+4. Which command prints only the value of the output `website_url`, without quotes, so a shell script can use it? Which flag prints machine-readable JSON?
+5. Can a resource block have both `count` and `for_each`?
+6. A resource references `aws_s3_bucket.storefront.id`. Do you also need `depends_on = [aws_s3_bucket.storefront]`?
+7. True or false: you can define your own functions in HCL.
+
+<details><summary>Answers</summary>
+
+1. Error: `for_each` needs a map or a set of strings, not a list. Fix: `for_each = toset(var.games)`.
+2. `aws_s3_object.site["index.html"]`.
+3. Index `[0]` now gets `"b"` and `[1]` gets `"c"`, so both are changed (or replaced, depending on the attribute), and `[2]` is destroyed. Not "VM a is destroyed". This is the main reason to prefer `for_each`.
+4. `terraform output -raw website_url`. `terraform output -json`.
+5. No. Use one or the other.
+6. No. The reference is already an implicit dependency. `depends_on` is only for dependencies Terraform can't see in the code.
+7. False. Only built-in functions (providers can also ship functions since Terraform 1.8, called as `provider::<name>::<function>`).
+
+</details>
+
+### 🧪 Challenge (optional)
+
+Add a second output, `file_urls`, that lists the URL of **every** uploaded file, for example `"css/style.css" = "http://<endpoint>/css/style.css"`. Don't type the files by hand: use a `for` expression over `aws_s3_object.site`. (Hints: `aws_s3_object.site` is a map, so `{ for k, obj in aws_s3_object.site : k => ... }`; build the value from the website endpoint and `obj.key`.) Run `apply`, check the result with `terraform output -json file_urls`, then add an eighth file and watch the output grow without changing the code. `for` expressions are covered properly in lesson 09. Destroy afterwards.
+
 ---
 
 ## Part 2: STACKIT
