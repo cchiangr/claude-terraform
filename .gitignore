@@ -24,6 +24,7 @@ terraform.rc
 *.pem
 *credentials*
 sa-key*.json
+sa-key*.pem
 .env
 
 # OS / editor
