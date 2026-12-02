@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120">
+  <rect width="200" height="120" fill="#292524"/>
+  <!-- bricks -->
+  <g fill="#44403c">
+    <rect x="0" y="0" width="38" height="14"/><rect x="42" y="0" width="38" height="14"/>
+    <rect x="84" y="0" width="38" height="14"/><rect x="126" y="0" width="38" height="14"/>
+    <rect x="168" y="0" width="32" height="14"/>
+  </g>
+  <!-- oven -->
+  <path d="M40 110 V60 a40 40 0 0 1 80 0 V110 Z" fill="#78716c"/>
+  <path d="M58 110 V68 a22 22 0 0 1 44 0 V110 Z" fill="#f97316"/>
+  <!-- bread -->
+  <ellipse cx="80" cy="96" rx="16" ry="7" fill="#d97706"/>
+  <!-- monster -->
+  <circle cx="160" cy="84" r="20" fill="#22c55e"/>
+  <circle cx="153" cy="78" r="4" fill="#fff"/><circle cx="167" cy="78" r="4" fill="#fff"/>
+  <circle cx="153" cy="78" r="2" fill="#000"/><circle cx="167" cy="78" r="2" fill="#000"/>
+  <path d="M150 92 q10 6 20 0" stroke="#000" stroke-width="2" fill="none"/>
+</svg>

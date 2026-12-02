@@ -1,0 +1,46 @@
+:root {
+  --bg: #1e1b4b;
+  --card: #2e2a6b;
+  --text: #f5f3ff;
+  --accent: #fbbf24;
+  --muted: #a78bfa;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: ui-monospace, Menlo, monospace;
+  background: var(--bg);
+  color: var(--text);
+}
+
+header { text-align: center; padding: 2rem 1rem 1rem; }
+.logo { width: 240px; max-width: 80%; }
+.tagline { color: var(--muted); margin: .5rem 0 0; }
+
+main { max-width: 960px; margin: 0 auto; padding: 1rem; }
+h1 { color: var(--accent); text-align: center; }
+
+.games {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
+}
+
+.game {
+  background: var(--card);
+  border-radius: 12px;
+  padding: 1rem;
+  text-align: center;
+}
+.game img { width: 100%; border-radius: 8px; }
+.game h2 { font-size: 1.1rem; margin: .75rem 0 .25rem; }
+.game p { color: var(--muted); font-size: .9rem; }
+.price { color: var(--accent); font-weight: bold; font-size: 1.2rem; }
+
+.error { text-align: center; padding-top: 4rem; }
+.error h1 { font-size: 3rem; color: #f472b6; }
+.error a { color: var(--accent); }
+
+footer { text-align: center; color: var(--muted); padding: 2rem 1rem; font-size: .8rem; }
