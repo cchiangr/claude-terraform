@@ -143,7 +143,7 @@ terraform console
 > lookup({ ".css" = "text/css" }, ".css", "application/octet-stream")
 > lookup({ ".css" = "text/css" }, ".exe", "application/octet-stream")
 ```
-Exit with `exit` or Ctrl+D. `terraform console` also comes up in the exam.
+Exit with `exit` or Ctrl+D. `terraform console` also comes up in the exam. (More in the [console excursus](#-excursus-terraform-console) below.)
 
 ### Step 3: Run the workflow
 
@@ -253,6 +253,215 @@ Terraform uses Go's [RE2 syntax](https://github.com/google/re2/wiki/Syntax), so 
 
 </details>
 
+### 📎 Excursus: `terraform console`
+
+`terraform console` is a **REPL** (read–eval–print loop): you type an expression, Terraform evaluates it and prints the result. It's the quickest way to find out what an expression really does before you put it in a `.tf` file.
+
+<details><summary>How it works and what you can do with it</summary>
+
+#### What it loads
+When it starts, the console reads:
+- **your configuration** in the current folder: `local.*`, `var.*`, `path.module`, …
+- **the current state**: every resource attribute Terraform knows, e.g. `aws_s3_bucket.storefront.arn`
+- **variable values** from `terraform.tfvars`, `*.auto.tfvars`, `-var` and `-var-file`
+
+It **never changes state or infrastructure**, so it's always safe to try things. It needs `terraform init` first (to load the providers).
+
+#### What you can type
+
+| Type this | You get | Example (Lesson 02, while deployed) |
+|---|---|---|
+| Plain values and functions | the result | `upper("pixel")` → `"PIXEL"` |
+| `local.<name>` | a local value | `local.mime_types[".css"]` → `"text/css"` |
+| `var.<name>` | a variable (lesson 03) | an error if it isn't declared |
+| `<type>.<name>` | the whole resource from state | `random_pet.suffix` → `{ id = "up-chicken", length = 2, … }` |
+| `<type>.<name>.<attr>` | one attribute | `aws_s3_bucket.storefront.arn` → `"arn:aws:s3:::little-gamestore-web-up-chicken"` |
+| `<type>.<name>["key"]` | one `for_each` instance | `aws_s3_object.site["index.html"].content_type` → `"text/html"` |
+| `type(<expr>)` | the type of a value | `type([for g in ["a"] : g])` → `tuple([string])` |
+
+`type()` **only works in the console**, not in `.tf` files. It's handy when an error says something like "a list is not allowed here".
+
+#### What you can't do
+- **Assign anything.** There's no `x = 5`. To try out a local, put it in `main.tf` and restart the console.
+- **See values before they exist.** Before the first `apply` there's no state, so resource attributes aren't available. `terraform console -plan` evaluates against a fresh plan instead, and values that are only known after apply show as `(known after apply)`.
+- **Spread one expression over several lines when piping.** With `echo` or `<<'EOF'`, every line is evaluated on its own, so keep each expression on one line (and see the note on piping below).
+
+#### Three ways to use it
+```bash
+# 1. Interactive: exit with "exit" or Ctrl+D
+terraform console
+
+# 2. One expression from a script
+echo 'aws_s3_bucket.storefront.arn' | terraform console
+
+# 3. An expression with backslashes, without the shell changing them
+terraform console <<'EOF'
+regex("\\.[^.]+$", "css/style.css")
+EOF
+```
+- With `echo "…"` some shells turn `\\` into `\` before Terraform sees it, and you get `Invalid escape sequence`. The `<<'EOF'` form (with quotes around `EOF`) passes the text exactly as typed.
+- **One expression per call when piping.** If you pipe several lines, the console evaluates them all but prints **only the last result**. To see several results, use the interactive console or one call per expression.
+
+#### Typical uses
+1. **Testing functions** before using them: `fileset`, `regex`, `lookup`, `cidrsubnet` (lesson 04), …
+2. **Building `for` expressions step by step**: start with `k => k`, then `k => obj.key`, then the full URL.
+3. **Inspecting state**: "what's the ARN / ID / endpoint of that resource?" without opening the AWS console.
+4. **Debugging errors**: copy the failing expression from the error message into the console and take it apart.
+
+#### Exam relevance
+Know that `terraform console` exists, that it evaluates expressions **against the current state and configuration**, that it doesn't modify anything, and that it's used to test functions and expressions.
+
+</details>
+
+### 📎 Excursus: `for` expressions, step by step
+
+A `for` expression takes a collection (list, set or map) and **builds a new one** from it. Think of it as "for every item in this, produce that".
+
+> ⚠️ Not the same as `for_each`. `for_each` creates **resources** (one per item). A `for` expression creates a **value** (a list or map) and can be used anywhere a value is allowed: in `value`, `locals`, arguments, and even inside `for_each = { for … }`.
+
+<details><summary>Structure, examples and common mistakes</summary>
+
+#### 1. The structure
+```
+[ for <item> in <collection> : <result> ]                  → builds a LIST
+{ for <key>, <value> in <collection> : <newkey> => <newvalue> }  → builds a MAP
+```
+
+Read it as a sentence:
+
+| Part | Meaning |
+|---|---|
+| `[ … ]` or `{ … }` | **The brackets decide the result**: `[ ]` gives a list, `{ }` gives a map. |
+| `for k, obj` | Names for the loop variables. **You choose the names**: `k`, `name`, `file`, … |
+| `in aws_s3_object.site` | The collection to loop over. |
+| `:` | "and for each item, produce …" |
+| `k => "…"` | Only with `{ }`: the **new key** `=>` the **new value**. |
+| `if <condition>` | Optional, at the end: skip items where it's false. |
+
+#### 2. What the loop variables contain
+
+This is the part that's easy to mix up. It depends on the collection **and** on whether you give one or two names:
+
+| Loop over | One variable `for x in …` | Two variables `for a, b in …` |
+|---|---|---|
+| **list** `["x", "y"]` | `x` = element | `a` = index (0, 1, …), `b` = element |
+| **set** `toset(["x", "y"])` | `x` = element | `a` = `b` = element |
+| **map** `{ k1 = v1 }` | `x` = **value** (not the key!) | `a` = key, `b` = value |
+
+`aws_s3_object.site` is a map (key = file name, value = the S3 object), so:
+- `for k in aws_s3_object.site`: `k` is the whole S3 object. ❌ That was your first attempt.
+- `for k, obj in aws_s3_object.site`: `k` = `"css/style.css"`, `obj` = the S3 object. ✅
+
+#### 3. Taking the challenge line apart
+```hcl
+{ for k, obj in aws_s3_object.site : k => "http://${aws_s3_bucket_website_configuration.storefront.website_endpoint}/${obj.key}" }
+│     │  │      │                    │    └──────────────────────────────── value: the URL, built from the endpoint + "/" + obj.key
+│     │  │      │                    └── key of the new map: the file name
+│     │  │      └── loop over the 7 S3 objects (a map, because of for_each)
+│     │  └── obj = the S3 object (its attributes: key, etag, content_type, …)
+│     └── k = the map key, e.g. "css/style.css"
+└── { } → the result is a map
+```
+Round by round, Terraform does this:
+```
+k = "css/style.css"  obj.key = "css/style.css"  →  "css/style.css" = "http://…/css/style.css"
+k = "error.html"     obj.key = "error.html"     →  "error.html"    = "http://…/error.html"
+… 5 more times …
+```
+
+#### 4. Examples (all tested in `terraform console`)
+
+**a) List → list: change every element**
+```hcl
+> [for g in ["pixel-knights", "space-llama"] : upper(g)]
+["PIXEL-KNIGHTS", "SPACE-LLAMA"]
+```
+
+**b) List with index**
+```hcl
+> [for i, g in ["pixel-knights", "space-llama"] : "${i}: ${g}"]
+["0: pixel-knights", "1: space-llama"]
+```
+
+**c) List → map: the element becomes the key**
+```hcl
+> { for g in ["pixel-knights", "space-llama"] : g => length(g) }
+{ "pixel-knights" = 13, "space-llama" = 11 }
+```
+
+**d) Map → map: change every value (20 % sale)**
+```hcl
+> { for name, price in { pixel_knights = 20, space_llama = 15 } : name => price * 0.8 }
+{ "pixel_knights" = 16, "space_llama" = 12 }
+```
+
+**e) Map → list, with a filter (`if`)**
+```hcl
+> [for name, price in { pixel_knights = 20, space_llama = 15, dungeon_bakery = 25 } : name if price < 21]
+["pixel_knights", "space_llama"]
+```
+
+**f) Map → list of sentences**
+```hcl
+> [for name, price in { pixel_knights = 20, space_llama = 15 } : "${name} costs ${price} EUR"]
+["pixel_knights costs 20 EUR", "space_llama costs 15 EUR"]
+```
+
+**g) On real state: filter the S3 objects by attribute**
+```hcl
+> [for k, obj in aws_s3_object.site : k if obj.content_type == "image/svg+xml"]
+["images/dungeon-bakery.svg", "images/logo.svg", "images/pixel-knights.svg", "images/space-llama.svg"]
+```
+
+**h) Duplicate keys and grouping with `...`**
+```hcl
+> { for f in fileset("${path.module}/../site", "**") : dirname(f) => f }
+Error: Duplicate object key: Two different items produced the key "images"
+
+> { for f in fileset("${path.module}/../site", "**") : dirname(f) => f... }
+{
+  "."      = ["error.html", "index.html"]
+  "css"    = ["css/style.css"]
+  "images" = ["images/dungeon-bakery.svg", "images/logo.svg", "images/pixel-knights.svg", "images/space-llama.svg"]
+}
+```
+Map keys must be unique. `...` after the value says "collect all values with the same key into a list".
+
+**i) The trap: one variable over a map**
+```hcl
+> { for p in { pixel_knights = 20, space_llama = 15 } : p => p }
+{ "15" = 15, "20" = 20 }      ← p is the price (the value), the game names are gone
+```
+
+#### 5. The pattern you'll use most: `for` inside `for_each`
+`for_each` needs a map or set. A `for` expression often builds that map from something else (lesson 09):
+```hcl
+resource "aws_s3_object" "covers" {
+  for_each = { for f in fileset("${path.module}/../site/images", "*.svg") : f => "images/${f}" }
+  key      = each.value
+  # …
+}
+```
+
+#### 6. Checklist when a `for` expression doesn't work
+1. **Brackets:** `[ ]` for a list, `{ }` with `=>` for a map. Are all of them closed, and not inside a string?
+2. **Variables:** looping over a map? Then you need **two** names to get the key.
+3. **Inside the loop**, use the loop variable (`obj.key`), not the resource again (`aws_s3_object.site.key`).
+4. **Duplicate keys?** Add `...` or choose a different key.
+5. **Test it** in `terraform console`, starting small: `{ for k, obj in X : k => k }`, then build up.
+
+#### Try it yourself
+```hcl
+> [for n in [1, 2, 3] : n * 10]
+> { for n in ["a", "bb", "ccc"] : n => length(n) }
+> [for i, g in ["x", "y", "z"] : "${i}-${g}"]
+> { for name, price in { a = 5, b = 50 } : name => price if price > 10 }
+> keys(aws_s3_object.site)
+> { for k, obj in aws_s3_object.site : k => obj.content_type }
+```
+
+</details>
+
 ### 🧠 Theory: what you just used
 
 **`for_each`: one block, many instances**
@@ -323,6 +532,42 @@ So in Experiment 2 you don't just "lose one file". Deleting the file at `[0]` gi
 ### 🧪 Challenge (optional)
 
 Add a second output, `file_urls`, that lists the URL of **every** uploaded file, for example `"css/style.css" = "http://<endpoint>/css/style.css"`. Don't type the files by hand: use a `for` expression over `aws_s3_object.site`. (Hints: `aws_s3_object.site` is a map, so `{ for k, obj in aws_s3_object.site : k => ... }`; build the value from the website endpoint and `obj.key`.) Run `apply`, check the result with `terraform output -json file_urls`, then add an eighth file and watch the output grow without changing the code. `for` expressions are covered properly in lesson 09. Destroy afterwards.
+
+New to `for` expressions or `terraform console`? Read the two excursuses below first.
+
+<details><summary>Solution and results</summary>
+
+```hcl
+output "file_urls" {
+  description = "File URLs"
+  value       = { for k, obj in aws_s3_object.site : k => "http://${aws_s3_bucket_website_configuration.storefront.website_endpoint}/${obj.key}" }
+}
+```
+
+Result (checked in `terraform console` against the deployed bucket):
+```
+"css/style.css"             = "http://little-gamestore-web-up-chicken.s3-website.eu-central-1.amazonaws.com/css/style.css"
+"error.html"                = "http://…/error.html"
+"images/dungeon-bakery.svg" = "http://…/images/dungeon-bakery.svg"
+"images/logo.svg"           = "http://…/images/logo.svg"            ← curl: 200, image/svg+xml
+"images/pixel-knights.svg"  = "http://…/images/pixel-knights.svg"
+"images/space-llama.svg"    = "http://…/images/space-llama.svg"
+"index.html"                = "http://…/index.html"
+```
+
+The mistakes on the way there, and what they teach:
+
+| Attempt | Error | Lesson |
+|---|---|---|
+| `for_each` inside `output` | `Unsupported argument` | `for_each` only exists on `resource`, `data` and `module`. To produce many values, use a `for` **expression** inside `value`. |
+| `fileset(aws_s3_object.site, …)` | wrong type | `fileset` takes a folder path. The resource is already a map you can loop over. |
+| `for k in aws_s3_object.site : k => …` | `k` is a whole object | One variable over a map gives the **values**. You need two: `for k, obj in …`. |
+| `aws_s3_object.site.key` | `Missing resource instance key` | A `for_each` resource is a map of 7 instances. Use the instance from the loop: `obj.key`. |
+| `…/${obj.key}}"` | `Unclosed configuration block` | The `}` that closes the map ended up inside the string. Count your brackets. |
+
+`k` and `obj.key` are always equal here, because `main.tf` uses the `for_each` key as the S3 key (`key = each.value`). `obj.key` is still the safer choice: it's the key AWS actually stored, and it stays right if you ever change `key` to, say, `"v2/${each.value}"`.
+
+</details>
 
 ---
 
