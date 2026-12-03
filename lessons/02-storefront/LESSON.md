@@ -573,4 +573,218 @@ The mistakes on the way there, and what they teach:
 
 ## Part 2: STACKIT
 
-*(Next session.)*
+Work in `lessons/02-storefront/stackit/`. Same mission, same `../site` files, but a different cloud. And this time the cloud **can't do everything AWS did**.
+
+> 💶 **Costs:** STACKIT has no free tier. Object Storage is billed per GB stored and transferred. For 7 small files that's a fraction of a cent, but **destroy at the end** anyway.
+
+### What's different on STACKIT
+
+STACKIT Object Storage speaks the S3 API, but not all of it. Compare what [the docs](https://docs.stackit.cloud/products/storage/object-storage/reference/supported-operations-on-buckets-and-objects/) list with what you used on AWS:
+
+| AWS resource (Part 1) | On STACKIT |
+|---|---|
+| `aws_s3_bucket` | `stackit_objectstorage_bucket` (as in Lesson 01) |
+| `aws_s3_bucket_public_access_block` | ❌ doesn't exist. There's no "block public access" switch, so a public **policy** is enough. |
+| `aws_s3_bucket_website_configuration` | ❌ **no website hosting.** No index document, no error document, no website endpoint. |
+| `aws_s3_bucket_policy` | ✅ supported ([docs](https://docs.stackit.cloud/products/storage/object-storage/how-tos/manage-bucket-policies/)). Created with the `aws.stackit` provider. |
+| `aws_s3_object` with `for_each` | ✅ the same, with `provider = aws.stackit` |
+
+So the shop will be reachable, but as plain public files: `https://<bucket>.object.storage.eu01.onstackit.cloud/index.html`. In exchange you get **HTTPS** for free, which the AWS website endpoint doesn't offer.
+
+```
+site/                         bucket (public read via policy)
+├── index.html          ──►   index.html        ◄── https://<bucket>.object.storage.eu01.onstackit.cloud/index.html
+├── error.html          ──►   error.html            (uploaded, but nobody serves it on errors)
+├── css/style.css       ──►   css/style.css
+└── images/*.svg        ──►   images/*.svg
+```
+
+### Step 1: Your turn: write the code
+
+#### `versions.tf` and `providers.tf`
+
+Copy them from `lessons/01-first-resource/stackit/`: the `stackit` provider plus the aliased `aws.stackit` provider that talks to the STACKIT endpoint. Nothing changes.
+
+#### `main.tf`
+
+| # | Resource type | Local name | What it should do |
+|---|---------------|-----------|--------------------|
+| 1 | `random_pet` | `suffix` | As before |
+| 2 | `stackit_objectstorage_bucket` | `storefront` | Bucket `little-gamestore-web-<suffix>` |
+| 3 | `stackit_objectstorage_credentials_group` | `uploader` | As in Lesson 01 (give it a name that's different from Lesson 01's, e.g. `little-gamestore-web-uploader`) |
+| 4 | `stackit_objectstorage_credential` | `uploader` | As in Lesson 01 |
+| 5 | `aws_s3_bucket_policy` | `public_read` | Everyone may read (`s3:GetObject`) all objects. **`provider = aws.stackit`** |
+| 6 | `aws_s3_object` | `site` | **One block** with `for_each` over `../site`. **`provider = aws.stackit`** |
+
+Also copy `locals { mime_types = … }` from the AWS part.
+
+**#5: the bucket policy.** Almost the same as on AWS. Two things to think about:
+
+```hcl
+resource "aws_s3_bucket_policy" "public_read" {
+  provider = # TODO
+  bucket   = # TODO: which bucket attribute is the bucket's NAME? (Lesson 01: not `id`!)
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "PublicReadGetObject"
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = "s3:GetObject"
+      Resource  = # TODO: "arn:aws:s3:::<bucket name>/*"
+    }]
+  })
+}
+```
+
+- **There's no `arn` attribute** on `stackit_objectstorage_bucket`. Build the ARN yourself with interpolation: `arn:aws:s3:::` + bucket name + `/*`. (STACKIT's docs show both their own format `urn:sgws:s3:::…` and the AWS format `arn:aws:s3:::…` in their examples. Start with the AWS format; if the policy is rejected, try the `urn:sgws` one.)
+- **Do you still need `depends_on`?** On AWS it was there because of the public access block. Look at the table above and decide.
+
+**#6: the objects.** It's the AWS block plus `provider = aws.stackit`, and the bucket **name** instead of `id`.
+
+> 💡 You're now writing the **same** `for_each` + `fileset` + `lookup` logic a second time. Again: lesson 10 (modules) fixes this.
+
+#### `outputs.tf`
+
+```hcl
+output "website_url" {
+  description = "The Little Gamestore storefront on STACKIT"
+  value       = # TODO: the bucket's url_virtual_hosted_style + "/index.html"
+}
+```
+There's no website endpoint, but the bucket has two computed URL attributes, `url_path_style` and `url_virtual_hosted_style`. You don't know their exact format yet (trailing slash or not?), so check it in `terraform console` after the first apply and adjust the output if needed.
+
+Optional: port your `file_urls` output from the AWS challenge.
+
+📚 Docs:
+- https://registry.terraform.io/providers/stackitcloud/stackit/latest/docs/resources/objectstorage_bucket
+- https://docs.stackit.cloud/products/storage/object-storage/how-tos/manage-bucket-policies/
+- https://docs.stackit.cloud/products/storage/object-storage/basics/concepts/ (endpoints and URL styles)
+
+### Step 2: Run the workflow
+
+The same two-step apply as in Lesson 01, because `aws.stackit` needs the S3 key before it can plan anything:
+
+```bash
+cd lessons/02-storefront/stackit
+terraform init
+terraform fmt
+terraform validate
+terraform apply -target=stackit_objectstorage_credential.uploader
+terraform plan        # how many resources? 
+terraform apply
+```
+
+Then:
+```bash
+terraform console     # > stackit_objectstorage_bucket.storefront.url_virtual_hosted_style
+terraform output
+```
+Open the `website_url` in the browser 🎉 Check the padlock: is it HTTPS?
+
+> 🛠 **Troubleshooting** (from Lesson 01)
+> - `InvalidAccessKeyId` / `403` right after creating the key: the key needs a few seconds to become active. Run `terraform apply` again.
+> - Errors mentioning **checksum**: `export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required` and apply again.
+> - `MalformedPolicy` or similar on the policy: check the `Resource` (did you interpolate the name?) and compare with the STACKIT docs example. Tell me the exact error.
+
+### Step 3: Experiment
+
+Do these **before** you destroy:
+
+1. **No website hosting, what does that mean in practice?** Open these and note what you get (page, XML error, status code):
+   - `<bucket URL>/index.html`
+   - `<bucket URL>/` (the root, without `index.html`)
+   - `<bucket URL>/does-not-exist`
+
+   Compare with AWS. Which two features of `aws_s3_bucket_website_configuration` are you missing? (Tip: `curl -i <url>` shows the status code and headers.)
+2. **Path style vs virtual-hosted style:** open `<url_path_style>/index.html`. Does the page look the same? Then open `<url_path_style>/error.html` and `<url_virtual_hosted_style>/error.html`. One of them has no styling. Look at how `error.html` links its CSS (`/css/style.css`) compared to `index.html` (`css/style.css`) and explain why.
+3. **Remove the policy:** comment out the `aws_s3_bucket_policy` block and run `apply`. Reload the page. Then restore it and apply again. What does that tell you about where the "public" setting lives?
+
+### Step 4: 🧹 Destroy
+
+```bash
+terraform destroy
+```
+
+**When you're done, tell me "check lesson" and send your answers to the experiments.** Then you get the theory and exam corner (below).
+
+### 🔎 Experiment results
+
+| # | What you saw | Why |
+|---|---|---|
+| 1 | `/index.html` → 200. `/` and `/does-not-exist` → **403** `AccessDenied` (XML) | No website hosting, so no **index document** (`/` → `index.html`) and no **error document** ("GAME OVER"). 403 instead of 404, because the policy allows `s3:GetObject` but not `s3:ListBucket`: anonymous users aren't told whether a file exists. |
+| 2 | path style: `index.html` styled, `error.html` **unstyled** | `index.html` links `css/style.css` (relative → stays inside `/<bucket>/`). `error.html` links `/css/style.css` (absolute → `https://object.storage.eu01.onstackit.cloud/css/style.css`, **no bucket name**, 403). With virtual-hosted style the bucket *is* the host, so both work. |
+| 3 | policy removed → **everything 403**, objects unchanged | "Public" is a property of the **bucket policy**, which lives on the bucket and applies to its objects (`Resource = ".../*"`). The objects themselves have no public flag (STACKIT doesn't support writing ACLs). |
+
+> ⚠️ When you test public access, use `curl` or a private browser window. A normal tab may show `index.html` from its cache although the server would already answer 403.
+
+### 🧠 Theory: what you just used
+
+**Same goal, different provider: Terraform is not "write once, run anywhere"**
+
+Terraform the *tool* works with any cloud, but a *configuration* is tied to its providers. Moving the shop meant changing resource types, attributes and even the design:
+
+| Concept | AWS | STACKIT |
+|---|---|---|
+| Bucket | `aws_s3_bucket` (`.id` = name, `.arn`) | `stackit_objectstorage_bucket` (`.name`; `.id` = `project_id,region,name`; no `arn`) |
+| Credentials | your IAM user (profile `carlos-cli`) | `credentials_group` + `credential`, created by Terraform |
+| Block public access | `aws_s3_bucket_public_access_block` | doesn't exist |
+| Public read | bucket policy | bucket policy (through `aws.stackit`) |
+| Website hosting (index / error doc) | `aws_s3_bucket_website_configuration` | ❌ not available |
+| URL | `http://<bucket>.s3-website.<region>.amazonaws.com` (HTTP only) | `https://<bucket>.object.storage.eu01.onstackit.cloud/index.html` (HTTPS) |
+
+What *does* carry over is the **logic**: `for_each` + `fileset` + `lookup`, `jsonencode` for the policy, outputs. That's what modules package up later (lesson 10).
+
+**Where permissions live (S3 model)**
+
+| Mechanism | Attached to | Notes |
+|---|---|---|
+| Bucket policy | the **bucket** | JSON, applies to objects via `Resource = "arn:aws:s3:::<bucket>/*"`. The modern way on AWS, the only way on STACKIT. |
+| ACLs | bucket or single object | Old mechanism. AWS disables them by default on new buckets; STACKIT can only read them. |
+| Public access block | bucket / account | AWS only. A safety switch *over* policies and ACLs. |
+
+A missing object is reported as **403** unless the caller is allowed to list the bucket (`s3:ListBucket`), then it's 404. Same on AWS and STACKIT.
+
+**URL styles**
+- **Virtual-hosted:** `https://<bucket>.<endpoint>/<key>`: the bucket is the hostname, so `/` is the bucket root.
+- **Path style:** `https://<endpoint>/<bucket>/<key>`: the bucket is the first path segment, so absolute links (`/css/...`) escape the bucket.
+- `s3_use_path_style = true` in `providers.tf` only changes how the **provider** talks to the API. It doesn't affect how browsers reach your files.
+
+**Use computed attributes instead of building strings by hand.** `url_virtual_hosted_style` is set by the provider after the bucket is created. Check its exact format in `terraform console` before using it (it already includes `https://` and has no trailing slash, so `"https://${...}"` gives `https://https://...`).
+
+**Outputs are stored in state.** Changing an output expression doesn't change what `terraform output` shows until the next `apply`. That apply touches no resources; the plan shows only `Changes to Outputs`.
+
+**Installing providers without downloading them** (you needed this because of `tls: bad record MAC`):
+
+| Method | How | Use for |
+|---|---|---|
+| `terraform init -plugin-dir=<dir>` | one-off; Terraform looks **only** in that directory | quick fix, as you did |
+| Plugin cache | `plugin_cache_dir` in `~/.terraformrc`, or `TF_PLUGIN_CACHE_DIR` | download each version once, reuse in every folder |
+| Mirror | `terraform providers mirror <dir>` + `provider_installation { filesystem_mirror { … } }` in the CLI config | air-gapped / offline environments |
+
+The lock file still applies in all three cases: the providers must match its checksums.
+
+### 📝 Exam corner
+
+1. True or false: a configuration written for AWS can be deployed to another cloud by changing only the `provider` block.
+2. Terraform must run on a server without internet access. Name two ways to provide the providers.
+3. Where do you configure a provider plugin cache that every working directory on your machine uses?
+4. You change the expression of an output and run `terraform output`. It still shows the old value. Why, and how do you update it?
+5. What is a *computed* attribute, and how can you find out its value and format before using it in an expression?
+6. You delete the `aws_s3_bucket_policy` block and run `plan`. What does the plan show for the 7 `aws_s3_object` instances?
+
+<details><summary>Answers</summary>
+
+1. False. Resource types and arguments are provider-specific (`aws_s3_bucket` vs `stackit_objectstorage_bucket`), so the resources must be rewritten. Only the workflow and the language stay the same.
+2. `terraform init -plugin-dir=<dir>`, or a filesystem/network mirror configured in `provider_installation` in the CLI config (`~/.terraformrc`), filled with `terraform providers mirror`.
+3. In the CLI configuration file `~/.terraformrc` (`plugin_cache_dir = "..."`), or with the environment variable `TF_PLUGIN_CACHE_DIR`.
+4. Output values are stored in state and only recalculated during `apply`. Run `terraform apply`: it shows `Changes to Outputs` and changes no resources.
+5. An attribute the provider sets (often after creation), e.g. `url_virtual_hosted_style`, `arn`, `id`. In `plan` it shows `(known after apply)`. After apply, inspect it with `terraform console` or `terraform state show`.
+6. Nothing: they're unchanged. Only the policy is destroyed (`1 to destroy`). The public setting isn't part of the objects.
+
+</details>
+
+### 🧪 Challenge (optional)
+
+Browsers can cache the game covers, but the HTML should always be fresh. Give every object a `cache_control` header: `"public, max-age=86400"` for everything under `images/`, `"no-cache"` for the rest. Use a **conditional expression** (`condition ? value_if_true : value_if_false`) with `startswith(each.value, "images/")`, and test it in `terraform console` first. After `apply`, check with `curl -I <url>` that the `Cache-Control` header is there. How many objects does `plan` change, and is it an update or a replacement? Destroy afterwards.
