@@ -20,7 +20,7 @@ Goal: **HashiCorp Certified Terraform Associate (004)** and the skills to build 
 | **Part A: Fundamentals** ||||
 | 01 | Setup & first resource: the shop's logo bucket | ✅ | ✅ |
 | 02 | The storefront: static website | ✅ | ✅ |
-| 03 | Make it configurable: variables, locals, outputs | ✅ | ⬜ |
+| 03 | Make it configurable: variables, locals, outputs | ✅ | ✅ |
 | 04 | Network for the shop | ⬜ | ⬜ |
 | 05 | The first app server | ⬜ | ⬜ |
 | **Part B: Real infrastructure** ||||
@@ -59,4 +59,13 @@ terraform validate    # check syntax & internal consistency
 terraform plan        # preview changes
 terraform apply       # make changes
 terraform destroy     # delete everything in this config
+
+# Lesson 03: inputs and outputs
+terraform plan -var environment=prod       # set a variable (strongest source)
+terraform plan -var-file=prod.tfvars       # load a non-auto tfvars file
+TF_VAR_environment=prod terraform plan     # env var (weaker than terraform.tfvars!)
+terraform plan -input=false                # CI: fail instead of prompting
+terraform output                           # all outputs (sensitive ones hidden)
+terraform output -raw s3_secret_key        # bare value, sensitive ones too
+terraform apply -target=<address>          # create one resource first (provider bootstrap)
 ```

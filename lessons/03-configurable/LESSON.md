@@ -279,4 +279,173 @@ count = var.make_public ? 1 : 0
 
 ## Part 2: STACKIT
 
-*(Next session.)*
+Work in `lessons/03-configurable/stackit/`. Same refactor as on AWS: start from your Lesson 02 STACKIT code.
+
+```bash
+cd lessons/03-configurable/stackit
+cp ../../02-storefront/stackit/*.tf .
+cp ../../02-storefront/stackit/.terraform.lock.hcl .            # only if init fails with "bad record MAC"
+terraform init -plugin-dir=../../02-storefront/stackit/.terraform/providers   # same caveat
+```
+
+Two things are **different** from AWS:
+
+- **No tags.** STACKIT Object Storage buckets, credentials groups and credentials have **no `labels`** argument (check it: `terraform providers schema -json | jq '.provider_schemas[].resource_schemas.stackit_objectstorage_bucket.block.attributes | keys'`). So there's no `common_tags` and no `extra_tags` here. Don't add `default_tags` to `aws.stackit` either: STACKIT isn't AWS, and object tagging is one more API call that can fail.
+- **New:** the project ID becomes a **required, validated** variable, and you output the S3 key, including the **secret**.
+
+### Step 1: Your turn: write the code
+
+#### `variables.tf`
+
+| Variable | Type | Default | Notes |
+|---|---|---|---|
+| `environment` | `string` | none | Same as AWS, with the same validation |
+| `project_id` | `string` | **none** | Validation: must look like a UUID (see below) |
+| `region` | `string` | `"eu01"` | |
+| `make_public` | `bool` | `true` | |
+
+The `project_id` validation is new. `regex()` **fails** with an error if the pattern doesn't match. `can()` turns "fails" into `false` and "works" into `true`:
+
+```hcl
+validation {
+  condition     = can(regex("TODO", var.project_id))
+  error_message = "project_id must be a UUID like 65cd781e-b874-4e92-a47f-7b438aa4cb92."
+}
+```
+A UUID is `8-4-4-4-12` lowercase hex characters (`[0-9a-f]`). Anchor it with `^…$`, or `"xx65cd…"` would match too. (The regex excursus from Lesson 02 has everything you need: character classes and `{n}`.)
+
+#### `locals.tf`
+
+| Local | Value |
+|---|---|
+| `name_prefix` | `"little-gamestore-<environment>"` |
+| `site_dir` | path to `lessons/02-storefront/site`, built with `path.module` |
+| `s3_endpoint` | `"https://object.storage.<region>.onstackit.cloud"`, built from `var.region` |
+
+#### `providers.tf`
+
+- `stackit`: `default_region` from the variable.
+- `aws.stackit`: `region` and `endpoints.s3` from `var.region` / `local.s3_endpoint`. Credentials stay as they are.
+
+#### `main.tf`
+
+1. The project ID appears **once** in the code: as `var.project_id`, used in three places.
+2. Bucket name: `"<name_prefix>-web-<pet>"`. Credentials group name: `"<name_prefix>-uploader"`.
+3. All file paths use `local.site_dir`.
+4. The bucket policy exists only if `var.make_public` is `true`.
+
+#### `outputs.tf`
+
+| Output | Value |
+|---|---|
+| `bucket_name` | the bucket's name |
+| `environment` | the environment |
+| `website_url` | as in Lesson 02, or `"private"` if not public |
+| `s3_access_key` | the credential's `access_key` |
+| `s3_secret_key` | the credential's `secret_access_key` |
+
+Write `s3_secret_key` **without** `sensitive = true` first. Run `terraform validate`, then `terraform plan`. Which of the two complains? Read the error, then fix it.
+
+#### `terraform.tfvars` + `terraform.tfvars.example`
+
+The real file has your project ID. The `.example` file gets a placeholder (`00000000-0000-0000-0000-000000000000`). Is a project ID a secret? Not really, but it's specific to **your** account, which is exactly what tfvars are for.
+
+### Step 2: Run the workflow
+
+```bash
+terraform fmt
+terraform validate
+terraform console     # > local.s3_endpoint   > fileset(local.site_dir, "**")
+terraform plan        # how many resources? (Lesson 02 had 12)
+```
+
+Remember the **two-step apply** from Lesson 02: the `aws.stackit` provider needs the credential before it can do anything.
+
+```bash
+terraform apply -target=stackit_objectstorage_credential.uploader
+terraform apply
+curl -sI "$(terraform output -raw website_url)" | head -1     # HTTP/1.1 200 OK?
+```
+
+### Step 3: Experiment
+
+Before you destroy, as always. Use `curl` or a private window, not your normal browser (cache!).
+
+1. **Sensitive output:** run `terraform output`. What do you see for both keys? Now run `terraform output -raw s3_secret_key`. And `grep secret_access_key terraform.tfstate`. What does `sensitive` really protect?
+2. **Validation:** `terraform plan -var project_id=65cd781e`. Then try a valid UUID with **uppercase** letters. Does your regex accept it? Should it?
+3. **Switch it off:** `terraform apply -var make_public=false`. How many resources are destroyed? `curl -sI` the URL: what status code now? Can you still list the files with `aws s3 ls s3://$(terraform output -raw bucket_name) --profile stackit` (run `../../../scripts/stackit-s3-profile.sh .` first)? Then `terraform apply` to switch it back on.
+4. **Environment switch (plan only!):** `terraform plan -var environment=prod`. Count the replacements. The credential gets replaced too, and the `aws.stackit` provider is configured **with** that credential. What does Terraform say about the provider, or does the plan just work? Don't apply.
+
+### Step 4: 🧹 Destroy
+
+```bash
+terraform destroy
+```
+
+**When you're done, tell me "check lesson" and send your answers to the experiments.** Then you get the STACKIT theory and exam corner.
+
+### 🔎 Experiment results
+
+| # | Result | Why |
+|---|---|---|
+| 1 | `terraform output` shows `s3_secret_key = <sensitive>`. `terraform output -raw s3_secret_key` prints it. `grep` finds it in `terraform.tfstate` | `sensitive` only hides values in CLI output. The state file has **everything in plain text**. Protect the state (lesson 6). Writing the output **without** `sensitive = true` passes `validate` but fails at `plan` with *Output refers to sensitive values*, because the attribute is marked sensitive in the provider schema. |
+| 2 | Too short → rejected. Uppercase UUID → rejected | `[0-9a-f]` is lowercase only. Strict is fine here (STACKIT always uses lowercase). To allow both: `(?i)` at the start of the pattern, or check `lower(var.project_id)`. |
+| 3 | **1 to destroy** (the policy). `curl` → `403 Forbidden`. `aws s3 ls --profile stackit` still lists the files | Without the policy the bucket is **private**, not empty. Anonymous requests are denied, signed requests with the S3 key still work. |
+| 4 | 3 STACKIT resources **must be replaced**, then `Error: No valid credential sources found … provider["…/aws"].stackit` (here: `login session has expired`) | The new group name forces a new group, which forces a new credential, so `access_key`/`secret_key` are **unknown at plan time**. The `aws.stackit` provider can't be configured with unknown values, falls back to the default AWS credential chain (the expired `[default]` profile), and the 8 `aws_s3_*` resources can't be planned. |
+
+### 🧠 Theory: STACKIT-specific
+
+**`can()` + `regex()` for validation**
+- `regex(pattern, string)` returns the match, or **fails** if there's none. `can(expr)` turns "fails" into `false` and "works" into `true`. Together: `can(regex("^…$", var.x))`.
+- Anchor with `^…$`. Without anchors, the pattern only has to match **somewhere** in the string.
+- Watch out: `can()` also swallows **your** mistakes. With a broken call (wrong number of arguments) it simply returns `false`, so every value is rejected and the error message misleads you. Test patterns in `terraform console` first.
+
+**`validate` checks code, `plan` checks values**
+- `terraform validate` does **not** read `terraform.tfvars` or `-var`. Variables are unknown, so validation rules that depend on them are skipped.
+- Unmarked sensitive outputs are also only detected at `plan`.
+- A bad tfvars value or a missing `sensitive = true` = green `validate`, red `plan`.
+
+**Providers configured from resources**
+- Provider arguments may reference resources, but Terraform must configure the provider **during plan**. If the value is unknown then (new resource, or one being replaced), the provider gets unknown configuration.
+- First apply: you need `-target` to create the dependency first. Later: any replacement of that resource breaks planning for **every** resource using the provider.
+- The clean solution: split it into two configurations, where one creates the credential and the other reads it (outputs + `terraform_remote_state` or a secrets store). Lesson 11.
+
+**Provider differences matter:** STACKIT Object Storage has no labels, so the `common_tags` pattern from AWS doesn't apply. The variables/locals/outputs structure is the same, but the contents depend on what the provider supports (`terraform providers schema -json`).
+
+### 📝 Exam corner (STACKIT)
+
+1. `terraform validate` succeeds, but `terraform plan` fails with *Invalid value for variable*. How is that possible?
+2. What does `can(regex("^[a-z]+$", "abc1"))` return? And `can(regex("[a-z]+", "abc1"))`?
+3. An output references an attribute that the provider marks as sensitive, but the output has no `sensitive = true`. When and how does Terraform complain?
+4. `terraform output` shows `db_password = <sensitive>`. Name two ways someone with access to the working directory can still read the value.
+5. A provider block uses `token = some_resource.x.token`, and `some_resource.x` is planned to be **replaced**. What happens to resources managed by that provider during `plan`?
+6. True or false: `validate` uses the values from `terraform.tfvars`.
+
+<details><summary>Answers</summary>
+
+1. `validate` doesn't load variable values (tfvars, `-var`), so the validation rule can't fail there. `plan` loads them and checks them.
+2. `false` (with `^…$` the whole string must consist of lowercase letters). `true` (without anchors, `abc` somewhere in the string is enough).
+3. At `plan` (not `validate`): *Output refers to sensitive values*. Fix: `sensitive = true` on the output (or, if you really mean it, `nonsensitive()`).
+4. `terraform output -raw db_password` (or `-json`), and reading `terraform.tfstate`, where it's stored in plain text.
+5. The provider's configuration is unknown during plan, so it can't be configured properly. Planning those resources fails (or falls back to default credentials). That's why provider config should only depend on values known before apply.
+6. False. `validate` checks syntax and internal consistency, without variable values or remote calls.
+
+</details>
+
+### 🧪 Challenge (optional)
+
+1. **Expiring dev keys:** the credential has an optional `expiration_timestamp` (RFC 3339, e.g. `"2026-12-31T00:00:00Z"`). Add a variable `credential_expires` of type `string` with `default = null`. Pass it to the credential. With `null` the argument counts as **not set** (the key never expires). Add validation that accepts `null` **or** a valid timestamp. Hint: `var.credential_expires == null || can(timeadd(var.credential_expires, "0s"))`. Plan with `-var credential_expires=2026-12-31T00:00:00Z`: what happens to the credential, and to the `aws.stackit` provider? (You just learned why.)
+2. **Simplify the script:** `scripts/stackit-s3-profile.sh` digs the key out of `terraform show -json`. Now that you have outputs, write a 3-line version that uses `terraform output -raw s3_access_key` / `s3_secret_key`.
+
+<details><summary>Challenge notes</summary>
+
+1. `default = null` makes the variable **optional**. A variable is only required when it has no `default` at all. Assigning `null` to a resource argument is the same as not writing it, so the key never expires unless you pass a date. Setting a date on an existing deployment replaces the credential, which breaks planning for `aws.stackit` exactly like experiment 4.
+2. With outputs, the script no longer needs `jq` or the resource address:
+   ```bash
+   cd "${1:-.}"
+   aws configure set aws_access_key_id     "$(terraform output -raw s3_access_key)" --profile stackit
+   aws configure set aws_secret_access_key "$(terraform output -raw s3_secret_key)" --profile stackit
+   ```
+   Endpoint, region and addressing style are already stored in the `stackit` profile from earlier runs of `scripts/stackit-s3-profile.sh`. Outputs are the configuration's public interface: rename the resource and the script keeps working.
+
+</details>
